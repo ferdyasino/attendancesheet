@@ -31,66 +31,24 @@ class _AttendancePageState extends State<AttendancePage> {
 
   final http.Client client = http.Client();
 
-  Future<http.Response> sendRequestWithRedirect(
-    http.Client client,
-    Uri url,
-  ) async {
-    Uri currentUrl = url;
-    int redirectCount = 0;
-
-    while (redirectCount < 10) {
-      final request = http.Request("POST", currentUrl)
-        ..bodyFields = {
-          "employee": employeeController.text.trim(),
-          "action": "timein", // will be replaced below
-        }
-        ..followRedirects = false; // IMPORTANT: we handle redirects manually
-
-      final streamed = await client.send(request);
-      final response = await http.Response.fromStream(streamed);
-
-      // If not redirect → return final response
-      if (response.statusCode != 302 &&
-          response.statusCode != 301 &&
-          response.statusCode != 303 &&
-          response.statusCode != 307 &&
-          response.statusCode != 308) {
-        return response;
-      }
-
-      final location = response.headers['location'];
-
-      if (location == null) {
-        throw Exception("Redirect without location header");
-      }
-
-      currentUrl = Uri.parse(location);
-      redirectCount++;
-    }
-
-    throw Exception("Too many redirects");
-  }
-
   Future<void> sendAttendance(String action) async {
     try {
-      final name = employeeController.text.trim();
-
-      if (name.isEmpty) {
+      if (employeeController.text.trim().isEmpty) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text("Enter employee name")));
         return;
       }
 
-      final request = http.Request("POST", Uri.parse(scriptUrl))
-        ..bodyFields = {"employee": name, "action": action};
-
-      final streamed = await client.send(request);
-      final response = await http.Response.fromStream(streamed);
+      final response = await client.post(
+        Uri.parse(scriptUrl),
+        body: {"employee": employeeController.text.trim(), "action": action},
+      );
 
       print("STATUS: ${response.statusCode}");
-      print("RAW RESPONSE: ${response.body}");
+      print("BODY: ${response.body}");
 
+      // 🔥 FORCE SUCCESS ONLY AFTER FINAL RESPONSE
       if (response.statusCode != 200) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("HTTP Error: ${response.statusCode}")),
@@ -98,36 +56,30 @@ class _AttendancePageState extends State<AttendancePage> {
         return;
       }
 
-      final raw = response.body.trim();
-
-      // Safe JSON parsing
+      // Try JSON first (recommended backend)
       try {
-        final data = jsonDecode(raw);
+        final data = jsonDecode(response.body);
 
-        if (data is Map && data["success"] == true) {
-          final actionResult = data["action"];
-
+        if (data["success"] == true) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                actionResult == "TIMEIN"
-                    ? "Time In Saved"
-                    : actionResult == "TIMEOUT"
-                    ? "Time Out Saved"
-                    : "Success",
+                data["action"] == "TIMEIN" ? "Time In Saved" : "Time Out Saved",
               ),
             ),
           );
           return;
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Error: ${data["message"] ?? "Unknown"}")),
+          );
+          return;
         }
-
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text("Server Error: $raw")));
       } catch (_) {
+        // fallback if not JSON
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text("Invalid Response: $raw")));
+        ).showSnackBar(SnackBar(content: Text("Response: ${response.body}")));
       }
     } catch (e) {
       print("ERROR: $e");

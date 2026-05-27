@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
@@ -26,53 +27,114 @@ class _AttendancePageState extends State<AttendancePage> {
   final TextEditingController employeeController = TextEditingController();
 
   final String scriptUrl =
-      "https://script.google.com/macros/s/AKfycbwY09PpYReMFw4K7bdpWNBfTj9AlzNmOAt8dIMzYmqn4J8LWUCxAiUZEhWcc0WVUMHVDg/exec";
+      "https://script.google.com/macros/s/AKfycbzFibQbWawi19CzmmMoYuj774D-K1VBWAroXjU9ixCMR0NtdV6pg_EZkLqFE00b9iBHmg/exec";
+
+  final http.Client client = http.Client();
+
+  Future<http.Response> sendRequestWithRedirect(
+    http.Client client,
+    Uri url,
+  ) async {
+    Uri currentUrl = url;
+    int redirectCount = 0;
+
+    while (redirectCount < 10) {
+      final request = http.Request("POST", currentUrl)
+        ..bodyFields = {
+          "employee": employeeController.text.trim(),
+          "action": "timein", // will be replaced below
+        }
+        ..followRedirects = false; // IMPORTANT: we handle redirects manually
+
+      final streamed = await client.send(request);
+      final response = await http.Response.fromStream(streamed);
+
+      // If not redirect → return final response
+      if (response.statusCode != 302 &&
+          response.statusCode != 301 &&
+          response.statusCode != 303 &&
+          response.statusCode != 307 &&
+          response.statusCode != 308) {
+        return response;
+      }
+
+      final location = response.headers['location'];
+
+      if (location == null) {
+        throw Exception("Redirect without location header");
+      }
+
+      currentUrl = Uri.parse(location);
+      redirectCount++;
+    }
+
+    throw Exception("Too many redirects");
+  }
 
   Future<void> sendAttendance(String action) async {
     try {
-      final response = await http.post(
-        Uri.parse(scriptUrl),
-        body: {"employee": employeeController.text.trim(), "action": action},
-      );
+      final name = employeeController.text.trim();
 
-      final body = response.body.trim();
+      if (name.isEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text("Enter employee name")));
+        return;
+      }
+
+      final request = http.Request("POST", Uri.parse(scriptUrl))
+        ..bodyFields = {"employee": name, "action": action};
+
+      final streamed = await client.send(request);
+      final response = await http.Response.fromStream(streamed);
 
       print("STATUS: ${response.statusCode}");
-      print("BODY: $body");
+      print("RAW RESPONSE: ${response.body}");
 
-      if (body == "SUCCESS TIMEIN") {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text("Time In Saved")));
-        return;
-      }
-
-      if (body == "SUCCESS TIMEOUT") {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text("Time Out Saved")));
-        return;
-      }
-
-      if (body.contains("Moved Temporarily") ||
-          body.contains("googleusercontent")) {
+      if (response.statusCode != 200) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Redirect detected (Apps Script issue)"),
-          ),
+          SnackBar(content: Text("HTTP Error: ${response.statusCode}")),
         );
         return;
       }
 
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("Server: $body")));
+      final raw = response.body.trim();
+
+      // Safe JSON parsing
+      try {
+        final data = jsonDecode(raw);
+
+        if (data is Map && data["success"] == true) {
+          final actionResult = data["action"];
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                actionResult == "TIMEIN"
+                    ? "Time In Saved"
+                    : actionResult == "TIMEOUT"
+                    ? "Time Out Saved"
+                    : "Success",
+              ),
+            ),
+          );
+          return;
+        }
+
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("Server Error: $raw")));
+      } catch (_) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("Invalid Response: $raw")));
+      }
     } catch (e) {
       print("ERROR: $e");
 
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text("Error: $e")));
+      ).showSnackBar(SnackBar(content: Text("Request failed: $e")));
     }
   }
 
